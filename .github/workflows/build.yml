@@ -5,6 +5,12 @@ on:
     branches: [main]
   # ручной запуск из вкладки Actions — удобно проверить деплой без нового коммита
   workflow_dispatch:
+    inputs:
+      promote_staging:
+        description: Promote this successful main build to the mutable staging tag
+        type: boolean
+        required: true
+        default: false
 
 env:
   REGISTRY: ghcr.io
@@ -20,12 +26,17 @@ jobs:
     outputs:
       # версия CSS берётся из репозитория и потом сверяется с живым сайтом
       carousel: ${{ steps.ver.outputs.carousel }}
+      digest: ${{ steps.image.outputs.digest }}
     steps:
       - uses: actions/checkout@v4
 
       - name: Версия ассетов из репозитория
         id: ver
         run: echo "carousel=$(md5sum src/css/carousel.css | cut -c1-8)" >> "$GITHUB_OUTPUT"
+
+      - name: Проверить запрос продвижения STG
+        if: github.event_name == 'workflow_dispatch' && inputs.promote_staging
+        run: test "$GITHUB_REF" = refs/heads/main
 
       - name: Log in to GHCR
         uses: docker/login-action@v3
@@ -35,6 +46,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build and push
+        id: image
         uses: docker/build-push-action@v5
         with:
           context: .
@@ -43,8 +55,42 @@ jobs:
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ github.sha }}
 
+  promote_staging:
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && inputs.promote_staging && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: jt-design-staging-image-promotion
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify and promote the exact build digest
+        env:
+          IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          EXPECTED_DIGEST: ${{ needs.build.outputs.digest }}
+          SOURCE_TAG: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          source_digest=$(docker buildx imagetools inspect "$IMAGE:$SOURCE_TAG" | awk '$1 == "Digest:" { print $2; exit }')
+          test "$source_digest" = "$EXPECTED_DIGEST"
+          docker buildx imagetools create --tag "$IMAGE:staging" "$IMAGE@$EXPECTED_DIGEST"
+          staging_digest=$(docker buildx imagetools inspect "$IMAGE:staging" | awk '$1 == "Digest:" { print $2; exit }')
+          test "$staging_digest" = "$EXPECTED_DIGEST"
+          printf 'Promoted %s to staging at %s\n' "$SOURCE_TAG" "$staging_digest"
+
   deploy:
     needs: build
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
       # Ключ в authorized_keys посажен на один скрипт (command="/opt/docker/jt-site/deploy-prod.sh"),
