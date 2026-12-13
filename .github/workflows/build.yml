@@ -3,6 +3,8 @@ name: Build, publish and deploy
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - '.github/workflows/build.yml'
   workflow_dispatch:
     inputs:
       promote_staging:
@@ -81,7 +83,7 @@ jobs:
           context: .
           push: true
           tags: |
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
+            ${{ github.event_name == 'push' && format('{0}/{1}:latest', env.REGISTRY, env.IMAGE_NAME) || '' }}
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ github.sha }}
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.version.outputs.tag }}
 
