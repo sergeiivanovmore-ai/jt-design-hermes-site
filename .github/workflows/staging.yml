@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       promote_staging:
-        description: Promote the selected immutable version to the staging tag (main only)
+        description: Promote the selected immutable version to staging from an approved ref
         type: boolean
         required: true
         default: false
