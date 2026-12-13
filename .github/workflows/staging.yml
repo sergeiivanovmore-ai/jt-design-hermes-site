@@ -95,12 +95,15 @@ jobs:
           docker run --detach --rm --name jt-site-staging-smoke -p 127.0.0.1:18088:80 "$IMAGE"
           cleanup() { docker rm --force jt-site-staging-smoke >/dev/null 2>&1 || true; }
           trap cleanup EXIT
+          healthy=0
           for _ in {1..20}; do
             if curl --silent --show-error --fail http://127.0.0.1:18088/health | grep -Fxq 'ok'; then
+              healthy=1
               break
             fi
             sleep 1
           done
+          test "$healthy" = 1
           curl --silent --show-error --fail http://127.0.0.1:18088/ >/dev/null
           for path in /VPN /VPN/child /scope /scope/child; do
             code=$(curl --silent --output /dev/null --write-out '%{http_code}' "http://127.0.0.1:18088$path")
