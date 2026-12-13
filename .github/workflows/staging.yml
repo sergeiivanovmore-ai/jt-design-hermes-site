@@ -87,6 +87,26 @@ jobs:
           tags: |
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.version.outputs.tag }}
 
+      - name: Проверить собранный образ и правила маршрутов
+        env:
+          IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          docker run --detach --rm --name jt-site-staging-smoke -p 127.0.0.1:18088:80 "$IMAGE"
+          cleanup() { docker rm --force jt-site-staging-smoke >/dev/null 2>&1 || true; }
+          trap cleanup EXIT
+          for _ in {1..20}; do
+            if curl --silent --show-error --fail http://127.0.0.1:18088/health | grep -Fxq 'ok'; then
+              break
+            fi
+            sleep 1
+          done
+          curl --silent --show-error --fail http://127.0.0.1:18088/ >/dev/null
+          for path in /VPN /VPN/child /scope /scope/child; do
+            code=$(curl --silent --output /dev/null --write-out '%{http_code}' "http://127.0.0.1:18088$path")
+            test "$code" = 404
+          done
+
       - name: Записать версию и digest
         run: |
           echo "Version: ${{ steps.version.outputs.tag }}" >> "$GITHUB_STEP_SUMMARY"
