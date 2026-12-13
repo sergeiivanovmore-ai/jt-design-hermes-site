@@ -4,12 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       promote_staging:
-        description: Promote the selected immutable version to the staging tag
+        description: Promote the selected immutable version to the staging tag (main only)
         type: boolean
         required: true
         default: false
       source_version:
-        description: Existing immutable version tag for rollback; empty builds the selected main revision
+        description: Existing immutable version tag for rollback; empty builds selected ref
         type: string
         required: false
         default: ''
@@ -32,7 +32,14 @@ jobs:
           SOURCE_VERSION: ${{ inputs.source_version }}
         run: |
           set -euo pipefail
-          test "$REF" = refs/heads/main
+          if [[ "$REF" != refs/heads/main && "$REF" != refs/heads/fix/legacy-paths-404 ]]; then
+            echo 'ref is not approved for a staging build' >&2
+            exit 1
+          fi
+          if [[ "$PROMOTE" == true && "$REF" != refs/heads/main ]]; then
+            echo 'staging promotion is allowed only from main' >&2
+            exit 1
+          fi
           if [[ -n "$SOURCE_VERSION" && "$PROMOTE" != true ]]; then
             echo 'source_version requires promote_staging=true' >&2
             exit 1
@@ -132,7 +139,7 @@ jobs:
           docker buildx imagetools create --tag "$IMAGE:staging" "$IMAGE@$source_digest"
           staging_digest=$(docker buildx imagetools inspect "$IMAGE:staging" | awk '$1 == "Digest:" && !found { print $2; found = 1 }')
           test "$staging_digest" = "$source_digest"
-          printf 'Promoted immutable version %s to staging at %s\n' "$source_tag" "$staging_digest"
+          printf 'Promoted immutable version %s to staging at %s\\n' "$source_tag" "$staging_digest"
           echo "Staging version: $source_tag" >> "$GITHUB_STEP_SUMMARY"
           echo "Staging digest: $staging_digest" >> "$GITHUB_STEP_SUMMARY"
 
