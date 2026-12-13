@@ -1,138 +1,61 @@
-name: Build and promote staging
-
+name: STG historical proof
 on:
   workflow_dispatch:
     inputs:
-      promote_staging:
-        description: Promote the selected immutable version to the staging tag
-        type: boolean
+      version:
+        description: Fixed version to inspect or promote
+        type: choice
         required: true
+        options:
+          - historical
+          - baseline
+      apply:
+        description: Write the staging tag after checks
+        type: boolean
         default: false
-      source_version:
-        description: Existing immutable version tag for rollback; empty builds the selected main revision
-        type: string
-        required: false
-        default: ''
-
-env:
-  REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.repository_owner }}/jt-design-site
-
+        required: true
+permissions: {}
 jobs:
-  validate_dispatch:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - name: Validate manual staging request
-        if: github.event_name == 'workflow_dispatch'
-        env:
-          REF: ${{ github.ref }}
-          PROMOTE: ${{ inputs.promote_staging }}
-          SOURCE_VERSION: ${{ inputs.source_version }}
-        run: |
-          set -euo pipefail
-          test "$REF" = refs/heads/main
-          if [[ -n "$SOURCE_VERSION" && "$PROMOTE" != true ]]; then
-            echo 'source_version requires promote_staging=true' >&2
-            exit 1
-          fi
-          if [[ -n "$SOURCE_VERSION" && ! "$SOURCE_VERSION" =~ ^[a-f0-9]{40}-[0-9]+-[0-9]+$ ]]; then
-            echo 'source_version must be an immutable SHA-run-attempt tag' >&2
-            exit 1
-          fi
-
-  build:
-    needs: validate_dispatch
-    if: needs.validate_dispatch.result == 'success' && inputs.source_version == ''
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
-    outputs:
-      carousel: ${{ steps.ver.outputs.carousel }}
-      digest: ${{ steps.image.outputs.digest }}
-      version_tag: ${{ steps.version.outputs.tag }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Версия ассетов из репозитория
-        id: ver
-        run: echo "carousel=$(md5sum src/css/carousel.css | cut -c1-8)" >> "$GITHUB_OUTPUT"
-
-      - name: Уникальный immutable tag сборки
-        id: version
-        run: echo "tag=$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
-
-      - name: Log in to GHCR
-        uses: docker/login-action@v3
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Build and push
-        id: image
-        uses: docker/build-push-action@v5
-        with:
-          context: .
-          push: true
-          tags: |
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.version.outputs.tag }}
-
-      - name: Записать версию и digest
-        run: |
-          echo "Version: ${{ steps.version.outputs.tag }}" >> "$GITHUB_STEP_SUMMARY"
-          echo "Manifest digest: ${{ steps.image.outputs.digest }}" >> "$GITHUB_STEP_SUMMARY"
-
-  promote_staging:
-    needs: [validate_dispatch, build]
-    if: always() && github.event_name == 'workflow_dispatch' && inputs.promote_staging && github.ref == 'refs/heads/main' && needs.validate_dispatch.result == 'success' && (needs.build.result == 'success' || (inputs.source_version != '' && needs.build.result == 'skipped'))
+  promote:
+    if: github.ref == 'refs/heads/stg/issue-26-historical-proof'
     runs-on: ubuntu-latest
     concurrency:
       group: jt-design-staging-image-promotion
       cancel-in-progress: false
     permissions:
-      contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: main
-          fetch-depth: 0
-
       - name: Log in to GHCR
         uses: docker/login-action@v3
         with:
-          registry: ${{ env.REGISTRY }}
+          registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Verify and promote the exact immutable digest
+      - name: Check and optionally promote fixed digest
         env:
-          IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-          SOURCE_VERSION: ${{ inputs.source_version }}
-          BUILT_VERSION: ${{ needs.build.outputs.version_tag }}
-          BUILT_DIGEST: ${{ needs.build.outputs.digest }}
+          VERSION: ${{ inputs.version }}
+          APPLY: ${{ inputs.apply }}
         run: |
           set -euo pipefail
-          source_tag="$SOURCE_VERSION"
-          if [[ -z "$source_tag" ]]; then
-            source_tag="$BUILT_VERSION"
+          image=ghcr.io/sergeiivanovmore-ai/jt-design-site
+          case "$VERSION" in
+            historical)
+              tag=6e0214e21a0f006873b10ab4e1547586584c7419
+              expected=sha256:fa2615c2d22927a0625c79811b8aa489de375c518deb7df13825b717fb4a9b60
+              ;;
+            baseline)
+              tag=f612043a2ed344de3a0a5ed82dca824b1af5803d-49091306841-1
+              expected=sha256:7b659e796631e58ee09b702a05b96f71fe1e362b960584e8c94b3e40a8663cea
+              ;;
+            *) echo 'Invalid version' >&2; exit 1 ;;
+          esac
+          case "$APPLY" in true|false) ;; *) exit 1 ;; esac
+          actual=$(docker buildx imagetools inspect "$image:$tag" | awk '$1 == "Digest:" && !found { print $2; found = 1 }')
+          test "$actual" = "$expected"
+          printf 'Verified %s at %s\n' "$tag" "$actual"
+          if [[ "$APPLY" == true ]]; then
+            docker buildx imagetools create --prefer-index=false --tag "$image:staging" "$image@$expected"
+            actual=$(docker buildx imagetools inspect "$image:staging" | awk '$1 == "Digest:" && !found { print $2; found = 1 }')
+            test "$actual" = "$expected"
+            printf 'STG tag now %s\n' "$actual"
           fi
-          [[ "$source_tag" =~ ^([a-f0-9]{40})-([0-9]+)-([0-9]+)$ ]]
-          source_sha="${BASH_REMATCH[1]}"
-          git fetch --no-tags origin main
-          git merge-base --is-ancestor "$source_sha" origin/main
-          source_digest=$(docker buildx imagetools inspect "$IMAGE:$source_tag" | awk '$1 == "Digest:" && !found { print $2; found = 1 }')
-          [[ "$source_digest" =~ ^sha256:[a-f0-9]{64}$ ]]
-          if [[ -n "$BUILT_DIGEST" ]]; then
-            test "$source_digest" = "$BUILT_DIGEST"
-          fi
-          docker buildx imagetools create --tag "$IMAGE:staging" "$IMAGE@$source_digest"
-          staging_digest=$(docker buildx imagetools inspect "$IMAGE:staging" | awk '$1 == "Digest:" && !found { print $2; found = 1 }')
-          test "$staging_digest" = "$source_digest"
-          printf 'Promoted immutable version %s to staging at %s\n' "$source_tag" "$staging_digest"
-          echo "Staging version: $source_tag" >> "$GITHUB_STEP_SUMMARY"
-          echo "Staging digest: $staging_digest" >> "$GITHUB_STEP_SUMMARY"
-
