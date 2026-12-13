@@ -4,12 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       promote_staging:
-        description: Promote the selected immutable version to the staging tag
+        description: Promote the selected immutable version to staging from an approved ref
         type: boolean
         required: true
         default: false
       source_version:
-        description: Existing immutable version tag for rollback; empty builds the selected main revision
+        description: Existing immutable version tag for rollback; empty builds selected ref
         type: string
         required: false
         default: ''
@@ -32,7 +32,14 @@ jobs:
           SOURCE_VERSION: ${{ inputs.source_version }}
         run: |
           set -euo pipefail
-          test "$REF" = refs/heads/main
+          if [[ "$REF" != refs/heads/main && "$REF" != refs/heads/fix/legacy-paths-404 ]]; then
+            echo 'ref is not approved for a staging build' >&2
+            exit 1
+          fi
+          if [[ "$PROMOTE" == true && "$REF" != refs/heads/main && "$REF" != refs/heads/fix/legacy-paths-404 ]]; then
+            echo 'staging promotion is not allowed from this ref' >&2
+            exit 1
+          fi
           if [[ -n "$SOURCE_VERSION" && "$PROMOTE" != true ]]; then
             echo 'source_version requires promote_staging=true' >&2
             exit 1
@@ -80,6 +87,29 @@ jobs:
           tags: |
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.version.outputs.tag }}
 
+      - name: Проверить собранный образ и правила маршрутов
+        env:
+          IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          docker run --detach --rm --name jt-site-staging-smoke -p 127.0.0.1:18088:80 "$IMAGE"
+          cleanup() { docker rm --force jt-site-staging-smoke >/dev/null 2>&1 || true; }
+          trap cleanup EXIT
+          healthy=0
+          for _ in {1..20}; do
+            if curl --silent --show-error --fail http://127.0.0.1:18088/health | grep -Fxq 'ok'; then
+              healthy=1
+              break
+            fi
+            sleep 1
+          done
+          test "$healthy" = 1
+          curl --silent --show-error --fail http://127.0.0.1:18088/ >/dev/null
+          for path in /VPN /VPN/child /scope /scope/child; do
+            code=$(curl --silent --output /dev/null --write-out '%{http_code}' "http://127.0.0.1:18088$path")
+            test "$code" = 404
+          done
+
       - name: Записать версию и digest
         run: |
           echo "Version: ${{ steps.version.outputs.tag }}" >> "$GITHUB_STEP_SUMMARY"
@@ -87,7 +117,7 @@ jobs:
 
   promote_staging:
     needs: [validate_dispatch, build]
-    if: always() && github.event_name == 'workflow_dispatch' && inputs.promote_staging && github.ref == 'refs/heads/main' && needs.validate_dispatch.result == 'success' && (needs.build.result == 'success' || (inputs.source_version != '' && needs.build.result == 'skipped'))
+    if: always() && github.event_name == 'workflow_dispatch' && inputs.promote_staging && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/fix/legacy-paths-404') && needs.validate_dispatch.result == 'success' && (needs.build.result == 'success' || (inputs.source_version != '' && needs.build.result == 'skipped'))
     runs-on: ubuntu-latest
     concurrency:
       group: jt-design-staging-image-promotion
@@ -98,7 +128,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: main
+          ref: ${{ github.ref }}
           fetch-depth: 0
 
       - name: Log in to GHCR
@@ -122,8 +152,8 @@ jobs:
           fi
           [[ "$source_tag" =~ ^([a-f0-9]{40})-([0-9]+)-([0-9]+)$ ]]
           source_sha="${BASH_REMATCH[1]}"
-          git fetch --no-tags origin main
-          git merge-base --is-ancestor "$source_sha" origin/main
+          git fetch --no-tags origin "$GITHUB_REF"
+          git merge-base --is-ancestor "$source_sha" "origin/$GITHUB_REF_NAME"
           source_digest=$(docker buildx imagetools inspect "$IMAGE:$source_tag" | awk '$1 == "Digest:" && !found { print $2; found = 1 }')
           [[ "$source_digest" =~ ^sha256:[a-f0-9]{64}$ ]]
           if [[ -n "$BUILT_DIGEST" ]]; then
