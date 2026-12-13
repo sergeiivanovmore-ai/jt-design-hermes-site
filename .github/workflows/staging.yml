@@ -162,7 +162,7 @@ jobs:
           docker buildx imagetools create --tag "$IMAGE:staging" "$IMAGE@$source_digest"
           staging_digest=$(docker buildx imagetools inspect "$IMAGE:staging" | awk '$1 == "Digest:" && !found { print $2; found = 1 }')
           test "$staging_digest" = "$source_digest"
-          printf 'Promoted immutable version %s to staging at %s\\n' "$source_tag" "$staging_digest"
+          printf 'Promoted immutable version %s to staging at %s\n' "$source_tag" "$staging_digest"
           echo "Staging version: $source_tag" >> "$GITHUB_STEP_SUMMARY"
           echo "Staging digest: $staging_digest" >> "$GITHUB_STEP_SUMMARY"
 
