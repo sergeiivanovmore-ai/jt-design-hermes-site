@@ -8,6 +8,15 @@ on:
         type: boolean
         required: true
         default: false
+      test_variant:
+        description: Optional visible STG-only cycle marker
+        type: choice
+        required: true
+        default: none
+        options:
+          - none
+          - A
+          - B
       source_version:
         description: Existing immutable version tag for rollback; empty builds the selected main revision
         type: string
@@ -63,6 +72,25 @@ jobs:
       - name: Уникальный immutable tag сборки
         id: version
         run: echo "tag=$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
+      - name: Add optional staging-only cycle marker
+        if: inputs.test_variant != 'none'
+        env:
+          TEST_VARIANT: ${{ inputs.test_variant }}
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          variant = os.environ["TEST_VARIANT"]
+          if variant not in ("A", "B"):
+              raise SystemExit("Invalid staging test variant")
+          path = Path("src/index.html")
+          page = path.read_text(encoding="utf-8")
+          if page.count("</body>") != 1:
+              raise SystemExit("Expected exactly one closing body tag")
+          marker = f'<p id="stg-cycle-marker">STG cycle test {variant}</p>'
+          path.write_text(page.replace("</body>", marker + "\n</body>"), encoding="utf-8")
+          PY
 
       - name: Log in to GHCR
         uses: docker/login-action@v3
