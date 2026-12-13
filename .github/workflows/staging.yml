@@ -124,13 +124,13 @@ jobs:
           source_sha="${BASH_REMATCH[1]}"
           git fetch --no-tags origin main
           git merge-base --is-ancestor "$source_sha" origin/main
-          source_digest=$(docker buildx imagetools inspect "$IMAGE:$source_tag" | awk '$1 == "Digest:" { print $2; exit }')
+          source_digest=$(docker buildx imagetools inspect "$IMAGE:$source_tag" | awk '$1 == "Digest:" && !found { print $2; found = 1 }')
           [[ "$source_digest" =~ ^sha256:[a-f0-9]{64}$ ]]
           if [[ -n "$BUILT_DIGEST" ]]; then
             test "$source_digest" = "$BUILT_DIGEST"
           fi
           docker buildx imagetools create --tag "$IMAGE:staging" "$IMAGE@$source_digest"
-          staging_digest=$(docker buildx imagetools inspect "$IMAGE:staging" | awk '$1 == "Digest:" { print $2; exit }')
+          staging_digest=$(docker buildx imagetools inspect "$IMAGE:staging" | awk '$1 == "Digest:" && !found { print $2; found = 1 }')
           test "$staging_digest" = "$source_digest"
           printf 'Promoted immutable version %s to staging at %s\n' "$source_tag" "$staging_digest"
           echo "Staging version: $source_tag" >> "$GITHUB_STEP_SUMMARY"
