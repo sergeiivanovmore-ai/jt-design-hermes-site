@@ -1,8 +1,10 @@
 # AGENTS.md — jt-design-hermes-site
 
+Перед существенной задачей прочитай [общие правила JT Design](https://github.com/sergeiivanovmore-ai/jt-design/blob/main/AGENTS.md#общие-правила-для-всех-репозиториев) и этот файл из актуального GitHub `main`.
+
 ## Назначение
 Сайт дизайнера интерьеров. Статический (HTML/CSS/JS, без сборки на первом этапе).
-Публикуется в двух окружениях: staging для превью, prod после approve.
+Публикуется в двух окружениях: защищённый RU STG до merge, RU PROD после отдельного утверждения проверенного digest.
 
 ## Структура репозитория
 ```
@@ -14,9 +16,9 @@
 │   ├── css/styles.css
 │   ├── js/main.js
 │   └── assets/
-├── .github/workflows/           # CI/CD (появится на этапе прод-контура)
-├── Dockerfile                   # (появится на этапе прод-контура)
-├── nginx.conf                   # (появится на этапе прод-контура)
+├── .github/workflows/           # только доверенный release workflow
+├── Dockerfile                   # доверенный рецепт сборки
+├── nginx.conf                   # доверенный рецепт сборки
 ├── .gitignore
 └── README.md
 ```
@@ -24,8 +26,8 @@
 ## Окружения
 | Среда | URL | Как обновляется |
 |---|---|---|
-| Staging | https://stg.jt-design.ru | Автоматически: bind-mount на `src/`, изменения видны мгновенно |
-| Prod | https://jt-design.ru | Только через merge в `main` после approve |
+| Staging | https://stg.jt-design.ru | GitHub Actions публикует публичный OCI digest точного PR head; серверный селектор закрепляет и проверяет его до merge |
+| Prod | https://jt-design.ru | Merge сам не публикует. Требуется отдельное утверждение того же digest владельцем |
 
 ## Конвенции
 - **Язык кода**: HTML5, CSS3, vanilla JS. Без фреймворков и сборщиков на первом этапе.
@@ -42,23 +44,21 @@
 - Палитра и шрифты фиксируются в CSS-переменных в `:root` — менять только с явного запроса.
 
 ## Git и ветки
-- Ветка по умолчанию — `main` (защищена, только через PR).
+- Ветка по умолчанию — `main` (по правилам только через PR; merge делает владелец).
 - Рабочие ветки: `feature/<slug>`, `fix/<slug>`.
 - Коммиты: Conventional Commits (`feat:`, `fix:`, `chore:`, `docs:`).
 - Язык сообщений коммитов — русский, префикс — английский.
 
 ## Процесс
-1. Создай ветку `feature/<slug>`.
-2. Пиши код только в `src/`.
-3. Локально проверь:
-   `docker run --rm -p 8080:80 -v $PWD/src:/usr/share/nginx/html:ro nginx:1.27-alpine`
-4. `git add`, `git commit`, `git push origin <branch>`.
-5. Открой PR в `main`: `gh pr create --base main`.
-6. Отчитайся в Telegram: «Preview: https://stg.jt-design.ru · PR: <ссылка>».
+1. Создай ветку `feature/<slug>` или `fix/<slug>` от актуального `origin/main` в отдельном checkout. Не изменяй существующий FI checkout, смонтированный в старый STG.
+2. Меняй только `src/`; локально проверяй через `python3 -m http.server 8080 --bind 127.0.0.1 --directory src` и существующие проверки сайта. В PR и публичный образ нельзя помещать закрытые материалы: Basic Auth защищает URL, но не GHCR.
+3. Открой один PR в `main`. Дождись сборки того же head, передай доверенному RU селектору номера PR/run/attempt и head, получи PASS фактического digest. Ветки не получают секреты, Coolify write, shell RU или право изменять workflow.
+4. Только после PASS сообщи владельцу ссылку на STG, PR, head и digest. Один PR занимает общий STG; новые head требуют новой проверки и нового согласия на merge. При ошибке не выдавай ссылку как готовую и не переключайся на FI.
+5. Владелец визуально проверяет и объединяет точный head. Для PROD — отдельное подтверждение того же digest при совпадении итогового дерева `src/` и доверенного рецепта; агент не переключает PROD. Правила изменяются только после утверждения владельца.
 
 ## Что не делать
 - Не пушить в `main` напрямую.
-- Не трогать прод-контейнер `jt-site-prod`.
+- Не трогать FI STG, старый PROD, DNS и действующий RU PROD. Не публиковать `:latest`, `:staging` и не включать старый `build.yml`.
 - Не изменять `.github/workflows/`, `Dockerfile`, `nginx.conf`, `docker-compose*.yml` без явного запроса.
 - Не коммитить секреты, токены, пароли.
 - Не добавлять зависимости (npm, pip) без согласования — сайт пока статический.
@@ -68,9 +68,9 @@
 # Проверить, что git настроен
 git -C /opt/data/workspace/jt-design-hermes-site status
 
-# Локальный предпросмотр
-docker run --rm -p 8080:80 -v $PWD/src:/usr/share/nginx/html:ro nginx:1.27-alpine
+# Локальный предпросмотр без доступа к Docker
+python3 -m http.server 8080 --bind 127.0.0.1 --directory src
 
-# Проверить staging
-curl -I https://stg.jt-design.ru
+# Запрос без Basic Auth подтверждает защиту, а не публикацию нужного digest
+curl -I https://stg.jt-design.ru/
 ```
